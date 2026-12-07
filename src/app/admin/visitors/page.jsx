@@ -22,29 +22,27 @@ import {
   ExternalLink,
 } from "lucide-react";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// CONFIG — apna Google Sheet ID yahan daalo (sheet "Anyone with link can view"
-// hona chahiye, tabhi yeh CSV endpoint kaam karega)
-// ─────────────────────────────────────────────────────────────────────────────
+// Secured endpoint (admin token required). Sheet ko public mat karna.
 const CSV_URL = "/api/visitors";
+const TOKEN_KEY = "ns_admin_token";
 
 // Column order as per the sheet (A → O)
 const COLUMNS = [
-  "datetime",     // A - Date & Time (IST)
-  "page",         // B - Page Visited
-  "referrer",     // C - Referrer
-  "ip",           // D - IP Address
-  "country",      // E - Country
-  "state",        // F - State / Region
-  "city",         // G - City
-  "isp",          // H - ISP / Network
-  "device",       // I - Device Type
-  "browser",      // J - Browser
-  "os",           // K - Operating System
-  "resolution",   // L - Screen Resolution
-  "language",     // M - Language
-  "timezone",     // N - Timezone
-  "sessionId",    // O - Session ID
+  "datetime", // A - Date & Time (IST)
+  "page", // B - Page Visited
+  "referrer", // C - Referrer
+  "ip", // D - IP Address
+  "country", // E - Country
+  "state", // F - State / Region
+  "city", // G - City
+  "isp", // H - ISP / Network
+  "device", // I - Device Type
+  "browser", // J - Browser
+  "os", // K - Operating System
+  "resolution", // L - Screen Resolution
+  "language", // M - Language
+  "timezone", // N - Timezone
+  "sessionId", // O - Session ID
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -120,7 +118,7 @@ const DeviceIcon = ({ device, size = 14 }) => {
 // Main Page
 // ─────────────────────────────────────────────────────────────────────────────
 export default function AdminVisitors() {
-    const router = useRouter();
+  const router = useRouter();
   const [rawRows, setRawRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -128,63 +126,69 @@ export default function AdminVisitors() {
   const [filter, setFilter] = useState("all"); // all | new | returning
   const [expandedIP, setExpandedIP] = useState(null);
 
-//check auth
-  useEffect(() => {
-    const checkAuth = async () => {
-      try {
-        const token = sessionStorage.getItem("ns_admin_token");
-
-        if (!token) {
-          router.push("/admin/login");
-          return;
-        }
-
-      } catch (error) {
-        console.error("[AdminDashboard] Auth check failed:", error);
-        router.push("/admin/login");
-      } finally {
-        setAuthLoading(false);
-      }
-    };
-
-    checkAuth();
-  }, [router]);
-
-
-  // ── Fetch + parse sheet ─────────────────────────────────────────────
+  // ── Fetch + parse sheet (via secured API) ───────────────────────────
   const fetchData = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch(CSV_URL);
+      const token = sessionStorage.getItem(TOKEN_KEY);
+      if (!token) {
+        router.push("/admin/login");
+        return;
+      }
+
+      const res = await fetch(CSV_URL, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (res.status === 401) {
+        sessionStorage.removeItem(TOKEN_KEY);
+        router.push("/admin/login");
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
       const text = await res.text();
       const allRows = parseCSV(text);
 
       // First row = header, skip it
-      const dataRows = allRows.slice(1).map((cols) => {
-        const obj = {};
-        COLUMNS.forEach((key, i) => (obj[key] = (cols[i] || "").trim()));
-        obj.dateObj = parseDateTime(obj.datetime);
-        return obj;
-      }).filter((r) => r.ip);
+      const dataRows = allRows
+        .slice(1)
+        .map((cols) => {
+          const obj = {};
+          COLUMNS.forEach((key, i) => (obj[key] = (cols[i] || "").trim()));
+          obj.dateObj = parseDateTime(obj.datetime);
+          return obj;
+        })
+        .filter((r) => r.ip);
 
       setRawRows(dataRows);
     } catch (err) {
-      console.error(err);
+      console.error("[AdminVisitors]", err);
       setError(
-        "Sheet data load nahi ho payi. Sheet ko 'Anyone with the link can view' set karo, ya apna API endpoint use karo."
+        "Visitors data load nahi ho paya. Dobara login karo ya thodi der baad try karo."
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
+  // Auth check + first load
   useEffect(() => {
+    let token = null;
+    try {
+      token = sessionStorage.getItem(TOKEN_KEY);
+    } catch (e) {
+      token = null;
+    }
+    if (!token) {
+      router.push("/admin/login");
+      return;
+    }
     fetchData();
-  }, [fetchData]);
-
-
+  }, [fetchData, router]);
 
   // ── Group rows by IP ────────────────────────────────────────────────
   const visitors = useMemo(() => {
@@ -214,7 +218,9 @@ export default function AdminVisitors() {
       const sorted = [...v.visits].sort(
         (a, b) => (a.dateObj?.getTime() || 0) - (b.dateObj?.getTime() || 0)
       );
-      const uniqueSessions = new Set(sorted.map((s) => s.sessionId).filter(Boolean));
+      const uniqueSessions = new Set(
+        sorted.map((s) => s.sessionId).filter(Boolean)
+      );
       return {
         ...v,
         visits: sorted,
@@ -228,7 +234,9 @@ export default function AdminVisitors() {
     });
 
     // newest activity first
-    list.sort((a, b) => (b.lastVisit?.getTime() || 0) - (a.lastVisit?.getTime() || 0));
+    list.sort(
+      (a, b) => (b.lastVisit?.getTime() || 0) - (a.lastVisit?.getTime() || 0)
+    );
     return list;
   }, [rawRows]);
 
@@ -237,7 +245,10 @@ export default function AdminVisitors() {
     const totalUnique = visitors.length;
     const newVisitors = visitors.filter((v) => !v.isReturning).length;
     const returningVisitors = visitors.filter((v) => v.isReturning).length;
-    const totalRepeatVisits = visitors.reduce((sum, v) => sum + v.repeatVisits, 0);
+    const totalRepeatVisits = visitors.reduce(
+      (sum, v) => sum + v.repeatVisits,
+      0
+    );
     const totalPageViews = rawRows.length;
 
     return {
@@ -284,7 +295,9 @@ export default function AdminVisitors() {
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-bold text-white mb-2">Visitor Analytics</h1>
+          <h1 className="text-3xl font-bold text-white mb-2">
+            Visitor Analytics
+          </h1>
           <p className="text-slate-400 text-sm">
             IP-based unique &amp; returning visitor tracking
           </p>
@@ -373,7 +386,10 @@ export default function AdminVisitors() {
           {[
             { key: "all", label: `All (${stats.totalUnique})` },
             { key: "new", label: `New (${stats.newVisitors})` },
-            { key: "returning", label: `Returning (${stats.returningVisitors})` },
+            {
+              key: "returning",
+              label: `Returning (${stats.returningVisitors})`,
+            },
           ].map((f) => (
             <button
               key={f.key}
@@ -393,7 +409,10 @@ export default function AdminVisitors() {
       {/* List */}
       {loading ? (
         <div className="text-center py-12">
-          <RefreshCw size={32} className="animate-spin mx-auto text-amber-500 mb-4" />
+          <RefreshCw
+            size={32}
+            className="animate-spin mx-auto text-amber-500 mb-4"
+          />
           <p className="text-slate-400">Loading visitor data...</p>
         </div>
       ) : filteredVisitors.length === 0 ? (
@@ -424,7 +443,9 @@ export default function AdminVisitors() {
                     <Wifi size={18} />
                   </div>
                   <div className="min-w-0">
-                    <p className="font-semibold text-white font-mono text-sm">{v.ip}</p>
+                    <p className="font-semibold text-white font-mono text-sm">
+                      {v.ip}
+                    </p>
                     <p className="text-xs text-slate-400 flex items-center gap-1 truncate">
                       <MapPin size={12} />
                       {[v.city, v.state, v.country].filter(Boolean).join(", ")}
@@ -503,15 +524,26 @@ export default function AdminVisitors() {
                           <tbody className="divide-y divide-slate-800">
                             {v.visits.map((act, i) => (
                               <tr key={i} className="text-slate-300">
-                                <td className="px-3 py-2 whitespace-nowrap">{act.datetime}</td>
-                                <td className="px-3 py-2 font-mono text-amber-400">{act.page}</td>
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  {act.datetime}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-amber-400">
+                                  {act.page}
+                                </td>
                                 <td className="px-3 py-2 max-w-[200px] truncate">
                                   {act.referrer === "Direct" ? (
-                                    <span className="text-slate-500">Direct</span>
+                                    <span className="text-slate-500">
+                                      Direct
+                                    </span>
                                   ) : (
                                     <span className="flex items-center gap-1 truncate">
-                                      <ExternalLink size={12} className="flex-shrink-0" />
-                                      <span className="truncate">{act.referrer}</span>
+                                      <ExternalLink
+                                        size={12}
+                                        className="flex-shrink-0"
+                                      />
+                                      <span className="truncate">
+                                        {act.referrer}
+                                      </span>
                                     </span>
                                   )}
                                 </td>

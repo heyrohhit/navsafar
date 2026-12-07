@@ -1,12 +1,14 @@
+// src/app/api/visitors/route.js
 import crypto from "crypto";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 // ───────── CONFIG ─────────
-// Login ke baad browser me jo cookie banti hai uska naam yahan likho
-// (DevTools → Application → Cookies me dikhega). Sab try honge.
+// Cookie fallback (agar kabhi cookie se login karo). Mukhya auth: Bearer token.
 const ADMIN_COOKIE_NAMES = [
+  "ns_admin_token",
   "admin_token",
   "admin_session",
   "adminToken",
@@ -35,22 +37,34 @@ function readCookies(request) {
   const out = {};
   header.split(";").forEach((part) => {
     const i = part.indexOf("=");
-    if (i > -1) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > -1) {
+      const k = part.slice(0, i).trim();
+      const raw = part.slice(i + 1).trim();
+      try {
+        out[k] = decodeURIComponent(raw);
+      } catch {
+        out[k] = raw;
+      }
+    }
   });
   return out;
 }
 
 function isAdmin(request) {
-  const secret = process.env.ADMIN_SECRET_TOKEN;
-  if (!secret) return false; // env missing ho to bhi sab band
+  const secret = (process.env.ADMIN_SECRET_TOKEN || "").trim();
+  if (!secret) return false; // env missing ho to sab band
 
+  // 1) Authorization: Bearer <token>  (admin page sessionStorage token bhejta hai)
+  const auth = request.headers.get("authorization") || "";
+  if (auth.startsWith("Bearer ") && safeEqual(auth.slice(7).trim(), secret)) {
+    return true;
+  }
+
+  // 2) Cookie fallback
   const cookies = readCookies(request);
   for (const name of ADMIN_COOKIE_NAMES) {
     if (cookies[name] && safeEqual(cookies[name], secret)) return true;
   }
-
-  const auth = request.headers.get("authorization") || "";
-  if (auth.startsWith("Bearer ") && safeEqual(auth.slice(7), secret)) return true;
 
   return false;
 }
@@ -62,9 +76,16 @@ function json(body, status = 200) {
 // ───────── GOOGLE SHEETS (service account, private) ─────────
 const b64url = (input) => Buffer.from(input).toString("base64url");
 
+function getPrivateKey() {
+  let key = process.env.GOOGLE_PRIVATE_KEY || "";
+  key = key.trim();
+  if (key.startsWith('"') && key.endsWith('"')) key = key.slice(1, -1);
+  return key.replace(/\\n/g, "\n");
+}
+
 async function getAccessToken() {
-  const email = process.env.GOOGLE_CLIENT_EMAIL;
-  const key = (process.env.GOOGLE_PRIVATE_KEY || "").replace(/\\n/g, "\n");
+  const email = (process.env.GOOGLE_CLIENT_EMAIL || "").trim();
+  const key = getPrivateKey();
   if (!email || !key) throw new Error("Google credentials missing");
 
   const now = Math.floor(Date.now() / 1000);
@@ -94,7 +115,10 @@ async function getAccessToken() {
     cache: "no-store",
   });
 
-  if (!res.ok) throw new Error("Google auth failed");
+  if (!res.ok) {
+    const t = await res.text();
+    throw new Error(`Google auth failed: ${res.status} ${t.slice(0, 200)}`);
+  }
   const data = await res.json();
   return data.access_token;
 }
@@ -124,7 +148,10 @@ async function fetchVisitorsCsv() {
     cache: "no-store",
   });
 
-  if (!res.ok) throw new Error("Sheet fetch failed");
+  if (!res.ok) {
+    const t = await res.text();
+    throw new Error(`Sheet fetch failed: ${res.status} ${t.slice(0, 200)}`);
+  }
   const data = await res.json();
   return toCsv(data.values || []);
 }
@@ -136,10 +163,12 @@ export async function GET(request) {
   try {
     const csv = await fetchVisitorsCsv();
     return new Response(csv, {
+      status: 200,
       headers: { ...NO_STORE, "Content-Type": "text/csv; charset=utf-8" },
     });
   } catch (error) {
+    // Detail sirf server log me, client ko generic error
     console.error("[GET /api/visitors]", error.message);
-    return json({ error: "Failed to fetch sheet data" }, 500); // internal details bahar nahi
+    return json({ error: "Failed to fetch sheet data" }, 500);
   }
 }
